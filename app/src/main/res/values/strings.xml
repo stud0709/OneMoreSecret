@@ -171,6 +171,8 @@
     <string name="key_response">Key Response</string>
     <string name="key_response_is_ready">Key response is ready. Reference:\n\n%s</string>
     <string name="support_amp_feedback"><![CDATA[Support & Feedback]]></string>
+    <string name="privacy_policy">Privacy policy</string>
+    <string name="privacy_policy_url" translatable="false">https://github.com/stud0709/OneMoreSecret/wiki/Privacy-Policy</string>
     <string name="logcat">Logcat</string>
     <string name="could_not_decode">Could not decode message</string>
     <string name="wif_encrypted">WIF (encrypted)</string>
@@ -219,4 +221,6 @@
     <string name="updated_format_message_description">Encrypted with the original key. Use Type to send it to your computer, or copy or share it.</string>
     <string name="updated_format_file">Updated encrypted file</string>
     <string name="create_backup">Create backup</string>
+    <string name="remote_execution_keypad">Enter PIN for remote execution</string>
+    <string name="remote_execution_keypad_help">Long-press the lock button on the scanner to enter a code at any time when a remote binding is enabled. A valid action PIN closes the keypad. Action PINs work without app PIN protection. Normal unlock and panic PINs require PIN protection to be enabled.</string>
 </resources>

@@ -13,6 +13,21 @@ import java.security.KeyPairGenerator
 import javax.crypto.Cipher
 
 class ProtocolIntegrationTest {
+    @Test fun sharedPairingDeadlineExpiresAtTheSameBoundary() {
+        val now = 1_800_000_000_000L
+        val deadline = now + org.onemoresecret.protocol.NostrSessionExpiry.DEFAULT_TTL_MS
+        assertEquals(43_200_000L, deadline - now)
+        assertEquals(deadline, org.onemoresecret.protocol.NostrSessionExpiry.deadlineFrom(now, 86_400_000L))
+        assertEquals(now + 60_000L, org.onemoresecret.protocol.NostrSessionExpiry.deadlineFrom(now, 60_000L))
+        assertTrue(org.onemoresecret.protocol.NostrSessionExpiry.isValidAcknowledgment(deadline, now))
+        assertFalse(org.onemoresecret.protocol.NostrSessionExpiry.isExpired(deadline, deadline - 1))
+        assertTrue(org.onemoresecret.protocol.NostrSessionExpiry.isExpired(deadline, deadline))
+        assertFalse(org.onemoresecret.protocol.NostrSessionExpiry.isValidAcknowledgment(0, now))
+        assertFalse(org.onemoresecret.protocol.NostrSessionExpiry.isValidAcknowledgment(deadline, deadline))
+        assertFalse(org.onemoresecret.protocol.NostrSessionExpiry.isValidAcknowledgment(Long.MAX_VALUE, now))
+        assertFalse(org.onemoresecret.protocol.NostrSessionExpiry.isValidAcknowledgment(now + 86_400_000L, now))
+        assertThrows(IllegalArgumentException::class.java) { org.onemoresecret.protocol.NostrSessionExpiry.deadlineFrom(now, 0) }
+    }
     @Test fun pairingSeparatesRequestTimeoutAndSessionCleanup() {
         val topic = "ab".repeat(32)
         val psk = OmsProtocol.random(32)

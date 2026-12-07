@@ -6,7 +6,7 @@ Update Android OneMoreSecret, omsCompanion and oms4web together. New clipboard/Q
 
 Keep existing RSA keys, printed QR codes, ciphertext fields, histories and externally stored secrets. No bulk migration is necessary or possible for arbitrary storage. The PWA rewrites its managed vault after successful unlock/save, preserving encrypted field values. FileSync automatically rebuilds every legacy mirror from its plaintext source as `.oms`, even when its source checksum is unchanged. Current mirrors with matching source checksums and recipient keys are skipped on subsequent runs.
 
-Recreate Nostr pairings after updating; old persisted transport sessions are invalidated. Pairing now authenticates sender/topic/timestamp and rejects repeated authenticated messages. Its 24-hour expiry is convenience cleanup for stale connections. A 120-second request timeout is a separate setting.
+Recreate Nostr pairings after updating; old persisted transport sessions are invalidated. Pairing now authenticates sender/topic/timestamp and rejects repeated authenticated messages. Its fixed lifetime of at most 12 hours starts when the phone accepts pairing. The phone shares one fixed absolute deadline in the authenticated acknowledgment; all peers expire at that deadline and activity never extends it. Update peers together and recreate stored pairings from before the fixed 12-hour policy. A 120-second request timeout is a separate setting.
 
 New key backups use a 32-bit PBKDF2 iteration count. Imports validate both RSA keys before replacement. Legacy default-overflow backups can be recovered automatically using the passphrase. Unknown custom overflow counts are not guessed. Keep the original backup until recovery is verified.
 

@@ -155,7 +155,8 @@ class NostrClient(
 ) {
     private val client = OkHttpClient()
     private val webSockets = ConcurrentHashMap<String, WebSocket>()
-    private var isClosed = false
+    private val pendingSockets = ConcurrentHashMap<String, WebSocket>()
+    @Volatile private var isClosed = false
 
     companion object {
         private const val TAG = "NostrClient"
@@ -176,6 +177,7 @@ class NostrClient(
     }
 
     private fun connectToRelay(url: String) {
+        if (isClosed) return
         val request = Request.Builder().url(url).build()
         val listener = object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
@@ -184,12 +186,14 @@ class NostrClient(
                     return
                 }
                 Log.d(TAG, "Connected to relay: $url")
+                pendingSockets.remove(url, webSocket)
                 webSockets[url] = webSocket
                 sendSubscription(webSocket)
                 onRelayConnected?.invoke(url)
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
+                if (isClosed) return
                 try {
                     val jsonArray = Json.parseToJsonElement(text) as? JsonArray ?: return
                     if (jsonArray.size >= 2 && jsonArray[0].jsonPrimitive.content == "EVENT") {
@@ -212,12 +216,14 @@ class NostrClient(
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                 Log.d(TAG, "Closed connection to $url: $reason")
-                webSockets.remove(url)
+                webSockets.remove(url, webSocket)
+                pendingSockets.remove(url, webSocket)
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 Log.e(TAG, "Failure on relay $url: ${t.message}", t)
-                webSockets.remove(url)
+                webSockets.remove(url, webSocket)
+                pendingSockets.remove(url, webSocket)
                 // Retry connection after 5 seconds if not closed
                 if (!isClosed) {
                     Thread {
@@ -234,7 +240,10 @@ class NostrClient(
                 }
             }
         }
-        client.newWebSocket(request, listener)
+        val socket = client.newWebSocket(request, listener)
+        pendingSockets[url] = socket
+        if (webSockets[url] === socket) pendingSockets.remove(url, socket)
+        if (isClosed) socket.cancel()
     }
 
     private fun sendSubscription(webSocket: WebSocket) {
@@ -259,6 +268,7 @@ class NostrClient(
     }
 
     fun publish(content: String, extraTags: List<List<String>> = emptyList(), createdAt: Long = System.currentTimeMillis() / 1000L) {
+        if (isClosed) return
         val tags = mutableListOf(
             listOf("t", topic)
         )
@@ -293,12 +303,14 @@ class NostrClient(
         isClosed = true
         for (ws in webSockets.values) {
             try {
-                ws.close(1000, "Normal closure")
+                ws.cancel()
             } catch (e: Exception) {
                 // Ignored
             }
         }
         webSockets.clear()
+        for (ws in pendingSockets.values) ws.cancel()
+        pendingSockets.clear()
         client.dispatcher.executorService.shutdown()
     }
 }

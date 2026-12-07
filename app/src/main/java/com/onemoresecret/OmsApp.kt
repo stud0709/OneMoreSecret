@@ -135,6 +135,9 @@ fun OmsApp() {
                     onPopBackStack = { navController.popBackStack() }
                 )
             }
+            composable<com.onemoresecret.navigation.RemoteActionsRoute> {
+                com.onemoresecret.remote.RemoteActionsScreen { navController.popBackStack() }
+            }
             composable<FileEncryptionRoute> { backStackEntry ->
                 val route = backStackEntry.toRoute<FileEncryptionRoute>()
                 val uriString = route.uriString

@@ -50,6 +50,9 @@ class MessageViewModel(
                 MessageComposer.APPLICATION_BITCOIN_ADDRESS ->
                     MsgPluginCryptoCurrencyAddress(activity, messageData, onNavigateBack)
 
+                org.onemoresecret.protocol.RemoteExecution.APPLICATION_ENROLLMENT ->
+                    com.onemoresecret.msg_fragment_plugins.MsgPluginRemoteEnrollment(activity, messageData, onNavigateBack)
+
                 MessageComposer.APPLICATION_NOSTR_PAIRING ->
                     MsgPluginNostrPairing(activity, messageData, onNavigateBack)
 

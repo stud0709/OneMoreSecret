@@ -56,6 +56,7 @@ JVM clients stream records using bounded buffers. Decryption writes to a private
 | 9 | UTF-8 OTP URI |
 | 10 | Nostr pairing body described below |
 | 12 | Existing UTF-8 OTP/PIN message |
+| 14 | Remote-action enrollment; see [remote execution protocol](../protocol/remote-execution.md). RSA envelopes only |
 
 Deprecated IDs 1 and 2, and outer ID 6, belong to v0 only. Changing an application's body schema requires changing its application version; incompatible framing/crypto changes require a new protocol version.
 
@@ -71,7 +72,7 @@ Response 5: `requestId:16 | mode:u8 | key:blob32 (≤1024 bytes)`. Mode 0 is an 
 
 ## Nostr pairing and transport v1
 
-Pairing application 10 is inside an RSA envelope. Its body is `transportVersion:u8=1 | topic:32 | PSK:32 | requestTimeoutSeconds:u32 | sessionTtlSeconds:u32 | relayCount:u16 | relayURLs:blob32 UTF-8`. Defaults are 120 seconds for request timeout and 86400 for session cleanup. Timeout must be 1–86400; session TTL 1–604800; 1–32 relay URLs, each ≤2048 bytes, with `wss` scheme, a hostname and no credentials. The complete pairing body is capped at 65536 bytes. Old pairing bodies are rejected with a request to recreate the pairing. Upgrades invalidate persisted transport-v0 sessions while retaining RSA keys.
+Pairing application 10 is inside an RSA envelope. Its body is `transportVersion:u8=1 | topic:32 | PSK:32 | requestTimeoutSeconds:u32 | sessionTtlSeconds:u32 | relayCount:u16 | relayURLs:blob32 UTF-8`. Defaults are 120 seconds for request timeout and 43200 for session cleanup. Timeout must be 1–86400; session TTL 1–604800; 1–32 relay URLs, each ≤2048 bytes, with `wss` scheme, a hostname and no credentials. The complete pairing body is capped at 65536 bytes. Old pairing bodies are rejected with a request to recreate the pairing. Upgrades invalidate persisted transport-v0 sessions while retaining RSA keys.
 
 Outer events use kind 25000 and a `t` tag containing the lowercase 64-hex topic. Event signatures must validate before processing. Content is Base64 of `ASCII "%OMS-NOSTR-" | transportVersion:u8=1 | nonce:12 | ciphertextAndTag`. AES-256-GCM uses the PSK; authenticated data is `ASCII "%OMS-NOSTR-" | 1:u8 | topic:32 | senderPubkey:32 | created_at:u64`.
 
@@ -79,7 +80,7 @@ Encrypted JSON includes `v:1`, fresh UUIDv4 `msg_id`, and `type` (`paired`, `req
 
 Accepted event timestamps lie between local now−60 and now+30 seconds. Authenticated message IDs are deduplicated until `created_at+61`; expired entries are pruned, with a maximum 4096 live entries and rejection when full. Android preferences and PWA local storage persist the replay window **before** dispatch; a persistence failure rejects the operation. Companion retains it for the life of the pairing, which has no persisted restart/resume feature. No unauthenticated event timestamp advances a watermark. Re-signing captured ciphertext with another sender/time fails GCM authentication; changing unrelated tags still cannot bypass authenticated message-ID deduplication.
 
-Session expiry is stale-connection cleanup checked on use/resume, not a promise that keys disappear precisely at the deadline. It is separate from request timeout and message freshness.
+When the phone accepts pairing, it stores one fixed deadline equal to acceptance time plus min(sessionTtlSeconds, 43200). Its authenticated `paired` acknowledgment includes `expires_at`, an integer Unix timestamp in milliseconds. The desktop adopts and persists that exact deadline. Acknowledgments without a valid future deadline are rejected, and subsequent acknowledgments cannot change an established deadline. Responses, sends and reloads never extend it. All clients reject sends and incoming dispatch at or after the deadline, close active relay connections and clear pairing indicators. Foreground timers enforce expiry, and use/resume checks enforce it after suspension or wall-clock changes. Android and PWA saved pairings predating the fixed 12-hour policy are invalidated and must be recreated with updated peers. Request timeout and event freshness remain separate limits.
 
 ## Compatibility and migration
 

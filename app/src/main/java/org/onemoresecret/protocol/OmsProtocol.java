@@ -174,10 +174,15 @@ public final class OmsProtocol {
     public static void encrypt(RSAPublicKey publicKey, int app, InputStream source, OutputStream out, Supplier<Boolean> cancelled, Consumer<Long> progress) throws IOException {
         byte[] key = random(32);
         try {
-            Header h = rsaHeader(publicKey, key); out.write(h.encoded);
-            InputStream payload = new SequenceInputStream(new ByteArrayInputStream(application(app, new byte[0])), source);
-            encryptRecords(h, key, payload, out, cancelled, progress);
+            encryptWithKey(publicKey, app, source, out, key, cancelled, progress);
         } finally { Arrays.fill(key, (byte)0); }
+    }
+    /** Caller owns/wipes the key; used when enrolling an encrypted remote action. */
+    public static void encryptWithKey(RSAPublicKey publicKey, int app, InputStream source, OutputStream out, byte[] key, Supplier<Boolean> cancelled, Consumer<Long> progress) throws IOException {
+        if (key.length != 32) throw new IOException("Invalid AES key");
+        Header h = rsaHeader(publicKey, key); out.write(h.encoded);
+        InputStream payload = new SequenceInputStream(new ByteArrayInputStream(application(app, new byte[0])), source);
+        encryptRecords(h, key, payload, out, cancelled, progress);
     }
     public static byte[] passwordSeal(byte[] key, byte[] salt, int iterations, int app, byte[] body) {
         try {

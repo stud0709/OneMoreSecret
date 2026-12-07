@@ -24,6 +24,8 @@ You can also send me an e-mail from the app *Feedback* menu or use our [Discord 
 
 See the project's [Wiki](https://github.com/stud0709/OneMoreSecret/wiki) for more details.
 
+Configure PIN and panic actions across multiple computers with [Remote execution](docs/remote-execution.md).
+
 ## Credits and Legal Attribution
 Google Play and the Google Play logo are trademarks of Google LLC.
 

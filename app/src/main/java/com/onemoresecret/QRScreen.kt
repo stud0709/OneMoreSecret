@@ -24,6 +24,8 @@ import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -67,6 +69,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -77,6 +81,14 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.edit
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import com.onemoresecret.remote.RemoteActionRepository
+import com.onemoresecret.remote.RemoteTriggerDispatcher
+import com.onemoresecret.remote.RemotePinResolver
+import com.onemoresecret.remote.RemotePanic
+import com.onemoresecret.remote.BindingKind
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import androidx.navigation.NavController
 import com.onemoresecret.composable.PinEntry
 import com.onemoresecret.crypto.CryptographyManager
@@ -126,7 +138,13 @@ fun QRScreen(navController: NavController) {
     var nostrTopic by remember { mutableStateOf("") }
     var remainingCodes by remember { mutableStateOf("") }
     var recentEntries by remember { mutableStateOf<List<RecentEntry>>(emptyList()) }
+    val remoteActionRepository = remember(context) { RemoteActionRepository(context) }
+    var hasEnabledRemoteActions by remember {
+        mutableStateOf(runCatching { remoteActionRepository.bindings().any { it.enabled } }.getOrDefault(false))
+    }
     var showPinEntry by remember { mutableStateOf(false) }
+    var pinProcessing by remember { mutableStateOf(false) }
+    var pinAttemptGeneration by remember { mutableStateOf(0L) }
 
     var pinProtectedAction by remember { mutableStateOf<Runnable?>(null) }
     var pinProtectedCancel by remember { mutableStateOf<Runnable?>(null) }
@@ -139,6 +157,27 @@ fun QRScreen(navController: NavController) {
     val cryptographyManager = remember { CryptographyManager() }
     var previewView by remember { mutableStateOf<PreviewView?>(null) }
     var cameraProvider by remember { mutableStateOf<ProcessCameraProvider?>(null) }
+
+    fun openPinEntry(action: Runnable? = null, cancel: Runnable? = null, evaluateNextPinRequestTimestamp: Boolean = true) {
+        // Opening the keypad directly must never reuse a previous protected operation.
+        pinProtectedAction = action
+        pinProtectedCancel = cancel
+        pinProtectedEvaluateNext = evaluateNextPinRequestTimestamp
+        pinAttemptGeneration++
+        pinProcessing = false
+        showPinEntry = true
+    }
+
+    fun dismissPinEntry() {
+        val cancel = pinProtectedCancel
+        pinProtectedAction = null
+        pinProtectedCancel = null
+        pinProtectedEvaluateNext = false
+        pinAttemptGeneration++
+        pinProcessing = false
+        showPinEntry = false
+        activity.mainExecutor.execute { cancel?.run() }
+    }
 
     LaunchedEffect(Unit) {
         if (!preferences.getBoolean(PermissionsScreen.PROP_PERMISSIONS_REQUESTED, false)) {
@@ -166,10 +205,7 @@ fun QRScreen(navController: NavController) {
                 if (preferences.getBoolean(PinSetupViewModel.PIN_ENABLED, false) &&
                     (System.currentTimeMillis() > this.nextPinRequestTimestamp || !evaluateNextPinRequestTimestamp)
                 ) {
-                    pinProtectedAction = onSuccess
-                    pinProtectedCancel = onCancel
-                    pinProtectedEvaluateNext = evaluateNextPinRequestTimestamp
-                    showPinEntry = true
+                    openPinEntry(onSuccess, onCancel, evaluateNextPinRequestTimestamp)
                 } else {
                     activity.mainExecutor.execute(onSuccess)
                 }
@@ -373,22 +409,39 @@ fun QRScreen(navController: NavController) {
     }
 
     fun panic() {
-        OmsFileProvider.purgeTmp(context)
-        cryptographyManager.deleteAndroidKeystoreEntries()
-        activity.destroyNostrListener()
-        preferences.edit {
-            PinSetupViewModel.clearPinSetup(this)
-            remove(QRScreen.PROP_RECENT_ENTRIES)
-            remove(QRScreen.PROP_PRESETS)
-            remove(CryptographyManager.PROP_KEYSTORE)
-            remove(CryptographyManager.MASTER_KEY_ALIAS)
-            com.onemoresecret.nostr.NostrConnectionManager.clearSession(context)
-        }
-        activity.mainExecutor.execute {
-            recentEntries = emptyList()
-            nostrTopic = ""
-        }
-        showPinEntry = false
+        RemotePanic.run(
+            prepare = {
+                val repository = RemoteActionRepository(context)
+                repository.binding(BindingKind.PANIC)?.let {
+                    RemoteTriggerDispatcher.prepare(repository.openWithoutFingerprint(it))
+                } ?: emptyList()
+            },
+            wipe = {
+                RemoteTriggerDispatcher.clearResults()
+                // Temporary-file cleanup must not prevent destruction of the stored keys.
+                runCatching { OmsFileProvider.purgeTmp(context) }
+                try {
+                    cryptographyManager.deleteAndroidKeystoreEntries()
+                } finally {
+                    activity.destroyNostrListener()
+                    preferences.edit {
+                        PinSetupViewModel.clearPinSetup(this)
+                        remove(QRScreen.PROP_RECENT_ENTRIES)
+                        remove(QRScreen.PROP_PRESETS)
+                        remove(CryptographyManager.PROP_KEYSTORE)
+                        remove(CryptographyManager.MASTER_KEY_ALIAS)
+                        remove(RemoteActionRepository.PROP_BINDINGS)
+                        com.onemoresecret.nostr.NostrConnectionManager.clearSession(context)
+                    }
+                    activity.mainExecutor.execute {
+                        recentEntries = emptyList()
+                        nostrTopic = ""
+                    }
+                    showPinEntry = false
+                }
+            },
+            send = { RemoteTriggerDispatcher.send(it, silent = true) }
+        )
     }
 
     fun lockWorkspace() {
@@ -419,6 +472,21 @@ fun QRScreen(navController: NavController) {
         nostrTopic = topic
     }
 
+    fun updateRemoteActions() {
+        hasEnabledRemoteActions = runCatching { remoteActionRepository.bindings().any { it.enabled } }.getOrDefault(false)
+    }
+
+    DisposableEffect(preferences) {
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            activity.mainExecutor.execute {
+                updateNostrTopic()
+                if (key == null || key == RemoteActionRepository.PROP_BINDINGS) updateRemoteActions()
+            }
+        }
+        preferences.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { preferences.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_START) {
@@ -433,6 +501,7 @@ fun QRScreen(navController: NavController) {
                 activity.isQrScreenVisible = true
                 messageReceived.set(false)
                 updateNostrTopic()
+                updateRemoteActions()
 
                 activity.startNostrListener(
                     { msg -> messageHandler.onMessage(msg, true, popBackStack = false, isFromNostr = true) },
@@ -473,61 +542,79 @@ fun QRScreen(navController: NavController) {
         }
     }
 
-if (showPinEntry) {
+    if (showPinEntry) {
         Dialog(
-            onDismissRequest = {
-                showPinEntry = false
-                activity.mainExecutor.execute { pinProtectedCancel?.run() }
-            },
+            onDismissRequest = ::dismissPinEntry,
             properties = DialogProperties(usePlatformDefaultWidth = false)
         ) {
             PinEntry(
-                onDismissRequest = {
-                    showPinEntry = false
-                    activity.mainExecutor.execute { pinProtectedCancel?.run() }
-                },
+                enabled = !pinProcessing,
+                onDismissRequest = ::dismissPinEntry,
                 onUnlock = { enteredPin ->
-                    val panicPin = preferences.getString(PinSetupViewModel.PIN_PANIC, null)
-                    val correctPin = preferences.getString(PinSetupViewModel.PIN_VALUE, null)
-                    val panicPinEntered = (enteredPin == panicPin)
-
-                    if (panicPinEntered) {
-                        panic()
-                        return@PinEntry false
-                    }
-
-                    if (enteredPin == correctPin) {
-                        Toast.makeText(context, R.string.pin_accepted, Toast.LENGTH_SHORT).show()
-                        if (pinProtectedEvaluateNext) {
-                            val intervalMs = TimeUnit.MINUTES.toMillis(
-                                preferences.getLong(PinSetupViewModel.PIN_REQUEST_INTERVAL_MINUTES, 0)
-                            )
-                            nextPinRequestTimestampOuter = if (intervalMs == 0L) 0L else System.currentTimeMillis() + intervalMs
-                        }
-                        activity.mainExecutor.execute { pinProtectedAction?.run() }
-                        pinProtectedCancel = null
-                        showPinEntry = false
-                    } else {
-                        if(preferences.contains(PinSetupViewModel.PIN_REMAINING_ATTEMPTS)) {
-                            var remainingAttempts = preferences.getInt(
-                                PinSetupViewModel.PIN_REMAINING_ATTEMPTS,
-                                Int.MAX_VALUE
-                            )
-                            remainingAttempts--
-                            preferences.edit {
-                                putInt(
-                                    PinSetupViewModel.PIN_REMAINING_ATTEMPTS,
-                                    remainingAttempts
-                                )
+                    if (!pinProcessing) {
+                        val attempt = pinAttemptGeneration
+                        pinProcessing = true
+                        activity.lifecycleScope.launch {
+                            try {
+                                val resolution = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                                    val pinEnabled = preferences.getBoolean(PinSetupViewModel.PIN_ENABLED, false)
+                                    RemotePinResolver.resolve(
+                                        enteredPin,
+                                        if (pinEnabled) preferences.getString(PinSetupViewModel.PIN_VALUE, null) else null,
+                                        if (pinEnabled) preferences.getString(PinSetupViewModel.PIN_PANIC, null) else null,
+                                        try { RemoteActionRepository(context).bindings() }
+                                        catch (_: Exception) { emptyList() }
+                                    )
+                                }
+                                if (!showPinEntry || attempt != pinAttemptGeneration) return@launch
+                                when (resolution.outcome) {
+                                    RemotePinResolver.Outcome.PANIC -> panic()
+                                    RemotePinResolver.Outcome.ACTION -> resolution.binding?.let {
+                                        dismissPinEntry()
+                                        RemoteTriggerDispatcher.trigger(activity, it, onError = { error ->
+                                            Toast.makeText(context, error, Toast.LENGTH_SHORT).show()
+                                        })
+                                    }
+                                    RemotePinResolver.Outcome.UNLOCK -> {
+                                        resolution.binding?.let {
+                                            RemoteTriggerDispatcher.trigger(activity, it, onError = { error ->
+                                                Toast.makeText(context, error, Toast.LENGTH_SHORT).show()
+                                            })
+                                        }
+                                        Toast.makeText(context, R.string.pin_accepted, Toast.LENGTH_SHORT).show()
+                                        if (pinProtectedEvaluateNext) {
+                                            val intervalMs = TimeUnit.MINUTES.toMillis(
+                                                preferences.getLong(PinSetupViewModel.PIN_REQUEST_INTERVAL_MINUTES, 0)
+                                            )
+                                            nextPinRequestTimestampOuter = if (intervalMs == 0L) 0L else System.currentTimeMillis() + intervalMs
+                                        }
+                                        val action = pinProtectedAction
+                                        pinProtectedAction = null
+                                        activity.mainExecutor.execute { action?.run() }
+                                        pinProtectedCancel = null
+                                        showPinEntry = false
+                                    }
+                                    RemotePinResolver.Outcome.INCORRECT -> {
+                                        if (preferences.contains(PinSetupViewModel.PIN_REMAINING_ATTEMPTS)) {
+                                            val remainingAttempts = preferences.getInt(
+                                                PinSetupViewModel.PIN_REMAINING_ATTEMPTS, Int.MAX_VALUE
+                                            ) - 1
+                                            preferences.edit { putInt(PinSetupViewModel.PIN_REMAINING_ATTEMPTS, remainingAttempts) }
+                                            if (remainingAttempts <= 0) panic()
+                                        }
+                                        Toast.makeText(context, R.string.wrong_pin, Toast.LENGTH_LONG).show()
+                                    }
+                                }
+                            } catch (ex: kotlinx.coroutines.CancellationException) {
+                                throw ex
+                            } catch (_: Exception) {
+                                Toast.makeText(context, "Could not process PIN", Toast.LENGTH_SHORT).show()
+                            } finally {
+                                if (attempt == pinAttemptGeneration) pinProcessing = false
                             }
-                            if (remainingAttempts <= 0) {
-                                panic()
-                            }
                         }
-                        Toast.makeText(context, R.string.wrong_pin, Toast.LENGTH_LONG).show()
-                        return@PinEntry false
                     }
-                    return@PinEntry false
+                    false
                 }
             )
         }
@@ -542,9 +629,18 @@ if (showPinEntry) {
                     IconButton(onClick = { processClipboard() }) {
                         Icon(imageVector = Icons.Default.ContentPaste, contentDescription = "Paste")
                     }
-                    IconButton(onClick = {
-                        lockWorkspace()
-                    }) {
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .combinedClickable(
+                                role = Role.Button,
+                                onClick = ::lockWorkspace,
+                                onLongClick = if (hasEnabledRemoteActions) ({ openPinEntry() }) else null,
+                                onLongClickLabel = stringResource(R.string.remote_execution_keypad)
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
                         Icon(imageVector = Icons.Default.Lock, contentDescription = "Lock Workspace")
                     }
                     var expanded by remember { mutableStateOf(false) }
@@ -612,6 +708,14 @@ if (showPinEntry) {
                                 }
                             )
                             DropdownMenuItem(
+                                text = { Text("Remote execution") },
+                                onClick = {
+                                    expanded = false
+                                    currentMenuLevel = "MAIN"
+                                    callbacks.runPinProtected({ navController.navigate(com.onemoresecret.navigation.RemoteActionsRoute) }, null, false)
+                                }
+                            )
+                            DropdownMenuItem(
                                 text = { Text(stringResource(R.string.action_private_keys)) },
                                 onClick = {
                                     expanded = false
@@ -625,6 +729,14 @@ if (showPinEntry) {
                                 onClick = { currentMenuLevel = "MAIN" }
                             )
                             androidx.compose.material3.HorizontalDivider()
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.privacy_policy)) },
+                                onClick = {
+                                    expanded = false
+                                    currentMenuLevel = "MAIN"
+                                    Util.openUrl(R.string.privacy_policy_url, context)
+                                }
+                            )
                             DropdownMenuItem(
                                 text = { Text(stringResource(R.string.feedback_by_email)) },
                                 onClick = {

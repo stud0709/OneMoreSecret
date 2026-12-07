@@ -21,7 +21,8 @@ import com.onemoresecret.R
 fun PinEntry(
     onDismissRequest: () -> Unit,
     onUnlock: (String) -> Boolean,
-    onDelete: (String) -> String = { it.dropLast(1) }
+    onDelete: (String) -> String = { it.dropLast(1) },
+    enabled: Boolean = true
 ) {
     var enteredPin by remember { mutableStateOf("") }
 
@@ -85,7 +86,7 @@ fun PinEntry(
                         item {
                             OutlinedIconButton(
                                 onClick = { if(!onUnlock(enteredPin)) enteredPin = "" },
-                                enabled = enteredPin.isNotEmpty(),
+                                enabled = enabled && enteredPin.isNotEmpty(),
                                 modifier = Modifier.size(50.dp)
                             ) {
                                 Icon(Icons.Default.LockOpen, contentDescription = "Unlock")

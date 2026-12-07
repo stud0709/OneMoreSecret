@@ -330,6 +330,7 @@ class QrMessageHandler(
                             MessageComposer.APPLICATION_BITCOIN_ADDRESS,
                             MessageComposer.APPLICATION_ENCRYPTED_MESSAGE,
                             MessageComposer.APPLICATION_ENCRYPTED_OTP,
+                            org.onemoresecret.protocol.RemoteExecution.APPLICATION_ENROLLMENT,
                             MessageComposer.APPLICATION_TOTP_URI,
                             MessageComposer.APPLICATION_NOSTR_PAIRING -> {
                                 bundle.putByteArray(QRScreen.ARG_MESSAGE, if (rsaAesEnvelope.protocolHeader != null) dataInputStream.readBytes() else dataInputStream.readByteArray())

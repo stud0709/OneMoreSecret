@@ -19,10 +19,11 @@ class MainActivity : FragmentActivity() {
     private lateinit var preferences: SharedPreferences
 
     var activeMessageSender: OmsMessageSender? = null
-    var activeNostrConnection: com.onemoresecret.nostr.NostrConnectionManager? = null
+    @Volatile var activeNostrConnection: com.onemoresecret.nostr.NostrConnectionManager? = null
 
     val isNostrCommSet: Boolean
-        @Synchronized get() = activeNostrConnection != null || com.onemoresecret.nostr.NostrConnectionManager.hasValidSession(this)
+        get() = activeNostrConnection?.ensureSessionValid()
+            ?: com.onemoresecret.nostr.NostrConnectionManager.hasValidSession(this)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -46,7 +47,7 @@ class MainActivity : FragmentActivity() {
     override fun onDestroy() {
         super.onDestroy()
         OmsFileProvider.purgeTmp(this)
-        destroyNostrListener()
+        suspendNostrListener()
     }
 
     override fun onPause() {
@@ -92,7 +93,7 @@ class MainActivity : FragmentActivity() {
 
     @Synchronized
     fun resumeNostrListener() {
-        if (activeNostrConnection != null) {
+        if (activeNostrConnection?.ensureSessionValid() == true) {
             Log.d(TAG, "resumeNostrListener: Nostr connection is already active")
             return
         }
@@ -114,6 +115,7 @@ class MainActivity : FragmentActivity() {
                 privateKey = privateKey,
                 messageConsumer = { rawPayload ->
                     this.mainExecutor.execute {
+                        if (!isNostrCommSet) return@execute
                         val msgStr = MessageComposer.encodeAsOmsText(rawPayload)
                         if (isQrScreenVisible) {
                             val consumer = messageConsumer
@@ -167,6 +169,7 @@ class MainActivity : FragmentActivity() {
     fun consumePendingNostrMessage(maxAgeMs: Long = 60_000L): String? {
         val queued = pendingNostrMessage
         pendingNostrMessage = null
+        if (!isNostrCommSet) return null
         if (queued == null) return null
         val ageMs = System.currentTimeMillis() - queued.timestampMs
         if (ageMs > maxAgeMs) {
@@ -180,10 +183,18 @@ class MainActivity : FragmentActivity() {
 
     fun startNostrListener(messageConsumer: Consumer<String>, onSuccess: Runnable) {
         this.messageConsumer = messageConsumer
-        if (activeNostrConnection == null && com.onemoresecret.nostr.NostrConnectionManager.hasValidSession(this)) {
-            resumeNostrListener()
-        }
+        resumeNostrListener()
         onSuccess.run()
+    }
+
+    fun onNostrSessionEnded(manager: com.onemoresecret.nostr.NostrConnectionManager) {
+        mainExecutor.execute {
+            if (activeNostrConnection === manager) {
+                activeNostrConnection = null
+                activeMessageSender = null
+                pendingNostrMessage = null
+            }
+        }
     }
 
     companion object {

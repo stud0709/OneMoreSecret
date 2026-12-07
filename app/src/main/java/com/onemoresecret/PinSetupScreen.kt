@@ -302,6 +302,7 @@ private fun PinSetupContent(
             }
         }
 
+        if (state.validationMessage.isNotEmpty()) Text(state.validationMessage, color = MaterialTheme.colorScheme.error)
         Spacer(modifier = Modifier.weight(1f))
 
         Button(
@@ -378,6 +379,11 @@ class PinSetupViewModel(private val prefs: SharedPreferences, val onBack: () -> 
     }
 
     fun onSave(onSuccess: () -> Unit) {
+        if (com.onemoresecret.remote.RemoteActionRepository.pinConflicts(prefs, state.pinValue) ||
+            com.onemoresecret.remote.RemoteActionRepository.pinConflicts(prefs, state.panicPin)) {
+            state = state.copy(validationMessage = "PIN is already assigned to a remote action")
+            return
+        }
         prefs.edit {
             putBoolean(PIN_ENABLED, state.pinEnabled)
             if (state.pinEnabled) {
@@ -489,7 +495,8 @@ class PinSetupViewModel(private val prefs: SharedPreferences, val onBack: () -> 
         val requestInterval: String = "",
         val isPinValid: Boolean = false,
         val isPanicPinValid: Boolean = false,
-        val canSave: Boolean = false
+        val canSave: Boolean = false,
+        val validationMessage: String = ""
     )
 }
 

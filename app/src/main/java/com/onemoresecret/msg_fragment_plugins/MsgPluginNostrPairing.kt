@@ -42,9 +42,11 @@ class MsgPluginNostrPairing(
 
                 context.mainExecutor.execute {
                     onStartClick = {
+                        val mainActivity = context as MainActivity
+                        mainActivity.destroyNostrListener()
                         val privateKey = NostrCrypto.generatePrivateKey()
 
-                        // Save session parameters for durability across suspends (24-hour expiration)
+                        // Persist the fixed phone deadline across suspends, capped at 12 hours.
                         val ttlMs = pairing.sessionTtl * 1000L
                         NostrConnectionManager.saveSession(context, topic, psk, relays, privateKey, ttlMs)
 
@@ -57,8 +59,8 @@ class MsgPluginNostrPairing(
                             privateKey = privateKey,
                             messageConsumer = { rawPayload ->
                                 context.mainExecutor.execute {
+                                    if (!mainActivity.isNostrCommSet) return@execute
                                     val msgStr = MessageComposer.encodeAsOmsText(rawPayload)
-                                    val mainActivity = context as MainActivity
                                     val consumer = mainActivity.messageConsumer
                                     if (consumer != null) {
                                         consumer.accept(msgStr)
@@ -83,7 +85,7 @@ class MsgPluginNostrPairing(
                             }
                         )
 
-                        (context as MainActivity).activeNostrConnection = connectionManager
+                        mainActivity.activeNostrConnection = connectionManager
                         connectionManager.start(isNewPairing = true)
 
                         // Immediately navigate back to the previous screen

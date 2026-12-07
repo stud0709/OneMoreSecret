@@ -3,11 +3,14 @@ package com.onemoresecret.nostr
 import android.content.Context
 import android.util.Base64
 import android.util.Log
+import android.os.Handler
+import android.os.Looper
 import com.onemoresecret.MainActivity
 import com.onemoresecret.OmsMessageSender
 import com.onemoresecret.OmsPreferences
 import com.onemoresecret.crypto.MessageComposer
 import org.onemoresecret.protocol.NostrTransport
+import org.onemoresecret.protocol.NostrSessionExpiry
 import kotlinx.serialization.json.*
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -31,6 +34,14 @@ class NostrConnectionManager(
     private var nostrClient: NostrClient? = null
     private val isConnected = AtomicBoolean(false)
     private val myPubKeyHex = NostrCrypto.bytesToHex(NostrCrypto.getXOnlyPublicKey(privateKey))
+    private val expiresAt = OmsPreferences.get(context).getLong(PROP_NOSTR_EXPIRES_AT, 0L)
+    private val active = AtomicBoolean(false)
+    private val expiryHandler = Handler(Looper.getMainLooper())
+    private val expiryCheck = object : Runnable {
+        override fun run() {
+            if (ensureSessionValid()) scheduleExpiryCheck()
+        }
+    }
 
     companion object {
         private const val TAG = "NostrConnectionManager"
@@ -42,7 +53,8 @@ class NostrConnectionManager(
         private const val PROP_NOSTR_PROTOCOL = "nostr_transport_version"
         private const val PROP_NOSTR_REPLAY = "nostr_replay_window"
         private const val PROP_NOSTR_EXPIRES_AT = "nostr_session_expires_at"
-        const val DEFAULT_SESSION_TTL_MS = 24 * 60 * 60 * 1000L // 24 hours
+        private const val PROP_NOSTR_EXPIRY_POLICY = "nostr_session_expiry_policy"
+        const val DEFAULT_SESSION_TTL_MS = 12 * 60 * 60 * 1000L
 
         fun saveSession(
             context: Context,
@@ -53,9 +65,10 @@ class NostrConnectionManager(
             ttlMs: Long = DEFAULT_SESSION_TTL_MS
         ) {
             val preferences = OmsPreferences.get(context)
-            val expiresAt = System.currentTimeMillis() + ttlMs
+            val expiresAt = NostrSessionExpiry.deadlineFrom(System.currentTimeMillis(), ttlMs)
             preferences.edit()
                 .putInt(PROP_NOSTR_PROTOCOL, 1)
+                .putInt(PROP_NOSTR_EXPIRY_POLICY, NostrSessionExpiry.POLICY_VERSION)
                 .remove(PROP_NOSTR_REPLAY)
                 .putString(PROP_NOSTR_TOPIC, topic)
                 .putString(PROP_NOSTR_PSK, Base64.encodeToString(psk, Base64.NO_WRAP))
@@ -69,6 +82,7 @@ class NostrConnectionManager(
             val preferences = OmsPreferences.get(context)
             preferences.edit()
                 .remove(PROP_NOSTR_PROTOCOL)
+                .remove(PROP_NOSTR_EXPIRY_POLICY)
                 .remove(PROP_NOSTR_REPLAY)
                 .remove(PROP_NOSTR_TOPIC)
                 .remove(PROP_NOSTR_PSK)
@@ -87,10 +101,10 @@ class NostrConnectionManager(
             val expiresAt = preferences.getLong(PROP_NOSTR_EXPIRES_AT, 0L)
             
             if (topic.isNullOrEmpty() || psk.isNullOrEmpty()) return false
-            if (preferences.getInt(PROP_NOSTR_PROTOCOL, 0) != 1) { clearSession(context); return false }
-            
-            if (expiresAt > 0L && System.currentTimeMillis() > expiresAt) {
-                Log.d(TAG, "Nostr pairing session expired after 24h. Clearing session.")
+            if (preferences.getInt(PROP_NOSTR_PROTOCOL, 0) != 1 ||
+                preferences.getInt(PROP_NOSTR_EXPIRY_POLICY, 0) != NostrSessionExpiry.POLICY_VERSION ||
+                NostrSessionExpiry.isExpired(expiresAt, System.currentTimeMillis())) {
+                (context as? MainActivity)?.activeNostrConnection?.expire()
                 clearSession(context)
                 return false
             }
@@ -101,7 +115,36 @@ class NostrConnectionManager(
     private val requestInFlight = AtomicBoolean(false)
     private val hasSentPairedAck = AtomicBoolean(false)
 
-    fun start(isNewPairing: Boolean = false) {
+    @Synchronized fun ensureSessionValid(): Boolean {
+        if (!active.get()) return false
+        val preferences = OmsPreferences.get(context)
+        val matches = preferences.getString(PROP_NOSTR_TOPIC, "") == topic &&
+            preferences.getInt(PROP_NOSTR_EXPIRY_POLICY, 0) == NostrSessionExpiry.POLICY_VERSION &&
+            preferences.getLong(PROP_NOSTR_EXPIRES_AT, 0L) == expiresAt
+        if (!matches || NostrSessionExpiry.isExpired(expiresAt, System.currentTimeMillis())) {
+            expire()
+            return false
+        }
+        return true
+    }
+
+    private fun scheduleExpiryCheck() {
+        expiryHandler.removeCallbacks(expiryCheck)
+        val delayMs = (expiresAt - System.currentTimeMillis()).coerceIn(1L, 60_000L)
+        expiryHandler.postDelayed(expiryCheck, delayMs)
+    }
+
+    @Synchronized fun expire() {
+        suspendConnection()
+        val preferences = OmsPreferences.get(context)
+        if (preferences.getString(PROP_NOSTR_TOPIC, "") == topic) clearSession(context)
+        (context as? MainActivity)?.onNostrSessionEnded(this)
+    }
+
+    @Synchronized fun start(isNewPairing: Boolean = false) {
+        active.set(true)
+        if (!ensureSessionValid()) return
+        scheduleExpiryCheck()
         Log.d(TAG, "Starting NostrConnectionManager on topic: $topic (isNewPairing=$isNewPairing)")
         onStateChanged(State.CONNECTING)
 
@@ -113,6 +156,7 @@ class NostrConnectionManager(
             privateKey = privateKey,
             minCreatedAt = 0L,
             onRelayConnected = { relayUrl ->
+                if (!ensureSessionValid()) return@NostrClient
                 if (isNewPairing && hasSentPairedAck.compareAndSet(false, true)) {
                     Log.d(TAG, "Relay connected ($relayUrl) - publishing initial one-shot paired acknowledgment")
                     publishPairedAck()
@@ -128,13 +172,15 @@ class NostrConnectionManager(
         nostrClient?.connect()
     }
 
-    fun publishEncrypted(innerJson: String, extraTags: List<List<String>> = emptyList()) {
+    @Synchronized fun publishEncrypted(innerJson: String, extraTags: List<List<String>> = emptyList()) {
+        if (!ensureSessionValid()) return
         try {
             val root = Json.parseToJsonElement(innerJson).jsonObject
             val authenticated = JsonObject(root + mapOf("v" to JsonPrimitive(1), "msg_id" to JsonPrimitive(java.util.UUID.randomUUID().toString())))
             val timestamp = System.currentTimeMillis() / 1000L
             val encryptedBytes = NostrTransport.encrypt(authenticated.toString().toByteArray(Charsets.UTF_8), psk, topic, myPubKeyHex, timestamp)
             val encryptedB64 = Base64.encodeToString(encryptedBytes, Base64.NO_WRAP)
+            if (!ensureSessionValid()) return
             nostrClient?.publish(encryptedB64, extraTags, timestamp)
         } catch (e: Exception) {
             Log.e(TAG, "Error encrypting Nostr payload with PSK: ${e.message}", e)
@@ -142,10 +188,11 @@ class NostrConnectionManager(
     }
 
     fun publishPairedAck() {
-        publishEncrypted("{\"type\":\"paired\"}")
+        publishEncrypted("{\"type\":\"paired\",\"expires_at\":$expiresAt}")
     }
 
     @Synchronized private fun handleNostrEvent(event: NostrEvent) {
+        if (!ensureSessionValid()) return
         if (event.pubkey.equals(myPubKeyHex, ignoreCase = true)) {
             Log.d(TAG, "Ignoring self-event (echoed from relay)")
             return
@@ -200,7 +247,7 @@ class NostrConnectionManager(
                     }
 
                     // Feed decrypted request into the message flow
-                    messageConsumer(rawPayload)
+                    if (ensureSessionValid()) messageConsumer(rawPayload)
                 } catch (e: Exception) {
                     requestInFlight.set(false)
                     Log.e(TAG, "Error handling request payload: ${e.message}", e)
@@ -213,7 +260,9 @@ class NostrConnectionManager(
         }
     }
 
-    fun suspendConnection() {
+    @Synchronized fun suspendConnection() {
+        active.set(false)
+        expiryHandler.removeCallbacks(expiryCheck)
         Log.d(TAG, "Suspending NostrConnectionManager (closing WebSockets without sending disconnect event)")
         nostrClient?.close()
         nostrClient = null
@@ -222,7 +271,7 @@ class NostrConnectionManager(
         (context as? MainActivity)?.activeMessageSender = null
     }
 
-    fun disconnect() {
+    @Synchronized fun disconnect() {
         Log.d(TAG, "Disconnecting NostrConnectionManager permanently")
         
         // Publish disconnect event to notify the peer
@@ -232,13 +281,10 @@ class NostrConnectionManager(
             Log.e(TAG, "Could not send disconnect event: ${e.message}")
         }
         
-        nostrClient?.close()
-        nostrClient = null
-        isConnected.set(false)
-        onStateChanged(State.DISCONNECTED)
-        (context as? MainActivity)?.activeMessageSender = null
+        suspendConnection()
 
         // Clear saved session parameters from storage
-        clearSession(context)
+        if (OmsPreferences.get(context).getString(PROP_NOSTR_TOPIC, "") == topic) clearSession(context)
+        (context as? MainActivity)?.onNostrSessionEnded(this)
     }
 }

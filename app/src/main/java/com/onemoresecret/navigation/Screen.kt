@@ -36,6 +36,9 @@ data object TotpManualEntryRoute
 data object PinSetupRoute
 
 @Serializable
+data object RemoteActionsRoute
+
+@Serializable
 data class FileEncryptionRoute(val uriString: String? = null, val popBackStack: Boolean = false)
 
 @Serializable
