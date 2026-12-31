@@ -23,7 +23,6 @@ import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.Arrangement
@@ -413,10 +412,11 @@ fun QRScreen(navController: NavController) {
             prepare = {
                 val repository = RemoteActionRepository(context)
                 repository.binding(BindingKind.PANIC)?.let {
-                    RemoteTriggerDispatcher.prepare(repository.openWithoutFingerprint(it))
+                    RemoteTriggerDispatcher.prepare(repository.activeCredentials(repository.openWithoutFingerprint(it)))
                 } ?: emptyList()
             },
             wipe = {
+                runCatching { com.onemoresecret.remote.RemoteManagementClient.clear(context) }
                 RemoteTriggerDispatcher.clearResults()
                 // Temporary-file cleanup must not prevent destruction of the stored keys.
                 runCatching { OmsFileProvider.purgeTmp(context) }
@@ -431,6 +431,7 @@ fun QRScreen(navController: NavController) {
                         remove(CryptographyManager.PROP_KEYSTORE)
                         remove(CryptographyManager.MASTER_KEY_ALIAS)
                         remove(RemoteActionRepository.PROP_BINDINGS)
+                        remove(com.onemoresecret.remote.RemoteManagementClient.PREF)
                         com.onemoresecret.nostr.NostrConnectionManager.clearSession(context)
                     }
                     activity.mainExecutor.execute {
@@ -477,10 +478,10 @@ fun QRScreen(navController: NavController) {
     }
 
     DisposableEffect(preferences) {
-        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
             activity.mainExecutor.execute {
                 updateNostrTopic()
-                if (key == null || key == RemoteActionRepository.PROP_BINDINGS) updateRemoteActions()
+                updateRemoteActions() // Secure preference listeners receive hashed keys.
             }
         }
         preferences.registerOnSharedPreferenceChangeListener(listener)

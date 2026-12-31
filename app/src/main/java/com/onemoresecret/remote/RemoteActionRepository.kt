@@ -64,8 +64,15 @@ internal fun pinDigest(pin: String, salt: ByteArray): ByteArray {
 }
 
 class RemoteActionRepository(context: Context) {
+    private val context = context.applicationContext
     private val preferences = OmsPreferences.get(context)
-    fun bindings(): List<RemoteBinding> = readBindings(preferences)
+    fun bindings(): List<RemoteBinding> = readBindings(preferences).map { b ->
+        b.copy(enabled = b.actions.any { label ->
+            val state = RemoteManagementClient.entry(context, label.id)
+            if (state == null) b.enabled else RemoteManagementClient.allowed(context, label.id)
+        })
+    }
+    fun activeCredentials(credentials: List<RemoteCredential>) = credentials.filter { RemoteManagementClient.allowed(context, it.id) }
     fun actionPin(pin: String): RemoteBinding? = bindings().firstOrNull { it.enabled && it.matches(pin) }
     fun binding(kind: BindingKind): RemoteBinding? = bindings().firstOrNull { it.enabled && it.kind == kind }
     private fun alias(fingerprint: Boolean) = if (fingerprint) "oms_remote_fingerprint" else "oms_remote_pin"
@@ -105,7 +112,8 @@ class RemoteActionRepository(context: Context) {
         }
         val salt = if (kind == BindingKind.ACTION_PIN && pin.isNotEmpty()) encode(OmsProtocol.random(16)) else previous?.pinSalt ?: ""
         val hash = if (kind == BindingKind.ACTION_PIN && pin.isNotEmpty()) encode(pinDigest(pin, decode(salt))) else previous?.pinHash ?: ""
-        val unique = credentials.distinctBy { it.id }
+        val unique = credentials.distinctBy { it.id }.filterNot { RemoteManagementClient.entry(context, it.id)?.deleted == true }
+        require(unique.isNotEmpty()) { "All selected actions have been revoked; enroll a new action" }
         var b = RemoteBinding(previous?.id ?: UUID.randomUUID().toString(), name, kind, fingerprint, salt, hash,
             unique.map { ActionLabel(it.id, it.name, it.machine) }, "", "", "")
         ensureKey(fingerprint)
@@ -119,6 +127,7 @@ class RemoteActionRepository(context: Context) {
             wrapper.init(Cipher.ENCRYPT_MODE, keyStore().getCertificate(alias(fingerprint)).publicKey, oaep)
             b = b.copy(wrappedKey = encode(wrapper.doFinal(key)), iv = encode(cipher.iv), ciphertext = encode(encrypted))
             check(preferences.edit().putString(PROP_BINDINGS, OmsJson.encode(existing.filterNot { it.id == b.id } + b)).commit()) { "Could not save remote actions" }
+            RemoteManagementClient.register(context, unique)
             return b
         } finally { key.fill(0); plain.fill(0) }
     }
@@ -142,12 +151,19 @@ class RemoteActionRepository(context: Context) {
     }
     fun open(activity: FragmentActivity, b: RemoteBinding, onError: (String) -> Unit,
              onSuccess: (List<RemoteCredential>) -> Unit) {
+        fun opened(credentials: List<RemoteCredential>) {
+            RemoteManagementClient.register(context, credentials)
+            val retained = credentials.filterNot { RemoteManagementClient.entry(context, it.id)?.deleted == true }
+            if (retained.isNotEmpty() && retained.size != credentials.size && readBindings(preferences).any { it.id == b.id })
+                save(b.name, b.kind, b.fingerprint, "", retained, b)
+            onSuccess(retained)
+        }
         try {
-            if (!b.fingerprint) { onSuccess(openWithoutFingerprint(b)); return }
+            if (!b.fingerprint) { opened(openWithoutFingerprint(b)); return }
             val cipher = wrapper(b)
             BiometricPrompt(activity, activity.mainExecutor, object : BiometricPrompt.AuthenticationCallback() {
                 override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-                    try { onSuccess(decrypt(b, requireNotNull(result.cryptoObject?.cipher))) }
+                    try { opened(decrypt(b, requireNotNull(result.cryptoObject?.cipher))) }
                     catch (ex: Exception) { onError(ex.message ?: "Cannot open remote actions") }
                 }
                 override fun onAuthenticationError(errorCode: Int, errString: CharSequence) { onError(errString.toString()) }
@@ -155,12 +171,6 @@ class RemoteActionRepository(context: Context) {
                 .setSubtitle(b.name).setAllowedAuthenticators(androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_STRONG)
                 .setNegativeButtonText("Cancel").build(), BiometricPrompt.CryptoObject(cipher))
         } catch (ex: Exception) { onError(ex.message ?: "Cannot open remote actions") }
-    }
-    fun setEnabled(b: RemoteBinding, enabled: Boolean) {
-        check(preferences.edit().putString(PROP_BINDINGS, OmsJson.encode(bindings().map { if (it.id == b.id) it.copy(enabled = enabled) else it })).commit())
-    }
-    fun delete(b: RemoteBinding) {
-        check(preferences.edit().putString(PROP_BINDINGS, OmsJson.encode(bindings().filterNot { it.id == b.id })).commit())
     }
     companion object {
         const val PROP_BINDINGS = "remote_execution_bindings"

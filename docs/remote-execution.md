@@ -17,9 +17,25 @@ PIN-only credentials are encrypted at rest with an Android Keystore key that req
 
 The configuration has no version field. It is stored in the existing encrypted OMS preferences. Each binding has a separately encrypted credential bundle; there is no unprotected library of trigger credentials. Fingerprint-protected bundles cannot be opened merely by changing a configuration flag. Trigger storage is excluded from cloud backup and device transfer; enroll again on a new device.
 
-Manage bindings under **Settings → Remote execution**. Editing a fingerprint-protected binding first requires authentication. Reimport an enrollment QR to bind an action to another PIN. Disabling a phone binding prevents its local use; disable or delete the action on the companion to revoke all phone copies of that enrollment. Accepted executions may already be running.
+Manage bindings under **Settings → Remote execution**. Editing a fingerprint-protected binding first requires authentication. Reimport an enrollment QR to bind an action to another PIN. Enable/disable and delete synchronize with the companions and all enrolled copies; see the management section below. Accepted executions may already be running.
 
 In the companion, select an armed action and expand **Selected action's Nostr connection** to view its actual saved topic and relay list. Editing the arming form affects new actions; rearm and reenroll to move an existing action to different relays.
+
+## Synchronizing enabled state and revocation
+
+**Confirmed** shows the time of the latest signed state update for this action in the phone's local time. If an older saved confirmation has no timestamp, the phone shows just **Confirmed** until it receives another update. This status does not tell you whether the computer is currently online or whether a script ran. Check **Recent deliveries** for execution results.
+
+Enable, disable, and delete work in both directions over Nostr. Phone controls apply to **every action in that binding**, including copies enrolled on other phones. Companion controls apply to the selected action. Disabling an action keeps its management listener active, so it can be enabled again remotely. Already accepted executions are not cancelled.
+
+The companion is the revision authority. The phone shows each action's enabled/disabled/revoked state and whether a change is pending or confirmed. A pending change blocks local execution until acknowledged. If another device changed the action first, the command is rejected as a conflict: review the updated state and retry; the app never silently reapplies a stale enable or delete. A receipt on the companion means at least one enrolled phone received that revision, not that every imported copy did.
+
+Changes use durable encrypted Nostr application-data events. The phone retains only the signed pending command for retry, not an extra trigger signing key. Delivery is retried while the app is in the foreground, including after process restart. Relays may retain the encrypted events for up to 30 days; retention and availability depend on the relay. Pending commands expire after 30 days and require review and a new authenticated request. The companion retains its authoritative state and republishes unacknowledged revisions every minute and otherwise daily. State reception resumes when the phone app is opened. Neither management nor remote execution depends on the temporary pairing or its fixed 12-hour TTL.
+
+Deletion is irreversible: the companion removes the encrypted script, enrollment document, and executable credentials. It retains a minimal encrypted management/revocation record under `remote-actions/management`, protected by an owner-only local storage key. This record contains the routing information, derived management key, companion management signer, and revision, but no execution PSK, script key, or RSA private key. Do not copy or delete this directory independently of the companion's action storage; it is needed to tell offline phones about revocation. Relays can see event metadata; the management body is encrypted.
+
+A phone removes a binding when all of its actions are confirmed revoked. In a multi-action binding it keeps the other actions and excludes revoked actions from execution immediately. Revoked credentials still inside a fingerprint-protected bundle are removed the next time that bundle is authenticated and opened. **Remove** inside the binding editor only unlinks an action from that phone binding; **Delete** on the binding card revokes its actions on the companions and requires confirmation.
+
+New enrollments initialize synchronization automatically. For a binding created before this feature, open **Edit** once (authenticate if required); cancelling the editor is sufficient. Until then its previous execution behavior remains available, but incoming management changes cannot be displayed. Both applications must be updated for management synchronization; the enrollment and execution formats are unchanged. Panic stops management connections and wipes the cached management keys, state, pending commands, and bindings along with the other app keys.
 
 ## Delivery and execution
 

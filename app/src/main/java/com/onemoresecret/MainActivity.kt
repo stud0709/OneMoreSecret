@@ -52,11 +52,13 @@ class MainActivity : FragmentActivity() {
 
     override fun onPause() {
         super.onPause()
+        com.onemoresecret.remote.RemoteManagementClient.stop()
         suspendNostrListener()
     }
 
     override fun onResume() {
         super.onResume()
+        com.onemoresecret.remote.RemoteManagementClient.start(this)
         resumeNostrListener()
     }
 

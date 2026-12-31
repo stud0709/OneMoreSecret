@@ -3,8 +3,15 @@ package com.onemoresecret.remote
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Computer
+import androidx.compose.material.icons.filled.Fingerprint
+import androidx.compose.material.icons.filled.PauseCircle
+import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.activity.compose.LocalActivity
 import androidx.compose.ui.res.stringResource
@@ -38,6 +45,16 @@ fun RemoteActionsContent(pending: RemoteCredential? = null, onEnrolled: () -> Un
     var error by remember { mutableStateOf("") }
     var delete by remember { mutableStateOf<RemoteBinding?>(null) }
     val results by RemoteTriggerDispatcher.results.collectAsState()
+    val managementChanges by RemoteManagementClient.changes.collectAsState()
+    LaunchedEffect(managementChanges) { bindings = repository.bindings() }
+    fun manage(binding: RemoteBinding, change: String) {
+        repository.open(activity, binding, { error = it }) { opened ->
+            try {
+                RemoteManagementClient.change(activity, opened, change)
+                bindings = repository.bindings(); error = ""
+            } catch (ex: Exception) { error = ex.message ?: "Could not queue change" }
+        }
+    }
     fun edit(binding: RemoteBinding) {
         repository.open(activity, binding, { error = it }) { existing ->
             editing = binding; creating = true; name = binding.name; kind = binding.kind
@@ -48,8 +65,16 @@ fun RemoteActionsContent(pending: RemoteCredential? = null, onEnrolled: () -> Un
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(stringResource(R.string.remote_execution_keypad_help))
         if (pending != null) {
-            Text("Enroll ${pending.name} on ${pending.machine}", style = MaterialTheme.typography.titleMedium)
-            Text("Destination: ${pending.receiver.take(16)}…\nScript identity: ${pending.digest.take(16)}…")
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Default.Terminal, contentDescription = "Script destination", modifier = Modifier.size(20.dp))
+                    Text("${pending.receiver.take(8)}…", style = MaterialTheme.typography.titleMedium)
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Default.Computer, contentDescription = "Computer", modifier = Modifier.size(20.dp))
+                    Text(pending.machine, style = MaterialTheme.typography.titleMedium)
+                }
+            }
             Text("Create a binding below, or add this action to an existing binding.")
         } else {
             Text("Scan a companion's enrollment QR to add an action. One binding can trigger several computers.")
@@ -58,15 +83,45 @@ fun RemoteActionsContent(pending: RemoteCredential? = null, onEnrolled: () -> Un
             OutlinedCard(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(binding.name, style = MaterialTheme.typography.titleMedium)
-                    Text("${kindLabel(binding.kind)} · ${if (binding.fingerprint) "PIN + fingerprint" else "PIN"} · ${if (binding.enabled) "enabled" else "disabled"}")
-                    binding.actions.forEach { Text("${it.name} on ${it.machine}") }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(kindLabel(binding.kind), Modifier.weight(1f, fill = false))
+                        if (binding.fingerprint) {
+                            Icon(
+                                Icons.Default.Fingerprint,
+                                contentDescription = "Fingerprint required",
+                                modifier = Modifier.size(20.dp),
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        EnabledIcon(binding.enabled, Modifier.size(20.dp))
+                    }
+                    val states = binding.actions.map { RemoteManagementClient.entry(activity, it.id) }
+                    binding.actions.forEachIndexed { index, label ->
+                        Text("${label.name} on ${label.machine}")
+                        val state = states[index]
+                        val expired = state?.pending?.let { System.currentTimeMillis()/1000 > it.createdAt + org.onemoresecret.protocol.RemoteManagement.RETENTION_SECONDS } == true
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            if (state != null && !state.deleted && !expired) {
+                                EnabledIcon(state.enabled, Modifier.size(16.dp))
+                            }
+                            Text(
+                                when {
+                                    expired -> "Change expired — review and retry"
+                                    state == null -> "Open Edit once to initialize state synchronization"
+                                    state.deleted -> "revoked · ${state.status}"
+                                    else -> state.displayStatus()
+                                },
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                    }
+                    val waiting = states.any { state -> state?.pending?.let { System.currentTimeMillis()/1000 <= it.createdAt + org.onemoresecret.protocol.RemoteManagement.RETENTION_SECONDS } == true }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         TextButton(onClick = { edit(binding) }) { Text(if (pending == null) "Edit" else "Add action here") }
-                        TextButton(onClick = {
-                            try { repository.setEnabled(binding, !binding.enabled); bindings = repository.bindings() }
-                            catch (ex: Exception) { error = ex.message ?: "Could not save" }
-                        }) { Text(if (binding.enabled) "Disable" else "Enable") }
-                        TextButton(onClick = { delete = binding }) { Text("Delete") }
+                        TextButton(enabled = !waiting, onClick = { manage(binding, if (binding.enabled) "disable" else "enable") }) {
+                            Text(if (binding.enabled) "Disable" else "Enable")
+                        }
+                        TextButton(enabled = !waiting, onClick = { delete = binding }) { Text("Delete") }
                     }
                 }
             }
@@ -113,16 +168,28 @@ fun RemoteActionsContent(pending: RemoteCredential? = null, onEnrolled: () -> Un
                 key(result.execution) { RemoteResultCard(result) }
             }
         }
+        Text("Enable, disable, and delete apply to all actions in the binding and all phones enrolled for those actions. A conflicting change requires review and retry.")
         Text("Delivery requires a running companion and an awake computer. Repeated PIN entries create new execution authorizations.")
     }
     delete?.let { b ->
         AlertDialog(onDismissRequest = { delete = null }, title = { Text("Delete binding?") },
-            text = { Text("Remove ${b.name} and its stored trigger credentials? Disarm the action on the companion to revoke other enrollments too.") },
+            text = { Text("Revoke every action in ${b.name} on its companion, including other enrolled phones? This cannot be undone. The binding is removed after confirmation; offline changes remain pending.") },
             confirmButton = { TextButton(onClick = {
-                try { repository.delete(b); bindings = repository.bindings(); if (editing?.id == b.id) { editing = null; creating = false; credentials = emptyList() } }
-                catch (ex: Exception) { error = ex.message ?: "Could not delete" }; delete = null
+                manage(b, "delete")
+                if (editing?.id == b.id) { editing = null; creating = false; credentials = emptyList() }
+                delete = null
             }) { Text("Delete") } }, dismissButton = { TextButton(onClick = { delete = null }) { Text("Cancel") } })
     }
+}
+
+@Composable
+private fun EnabledIcon(enabled: Boolean, modifier: Modifier) {
+    Icon(
+        imageVector = if (enabled) Icons.Default.CheckCircle else Icons.Default.PauseCircle,
+        contentDescription = if (enabled) "Enabled" else "Disabled",
+        modifier = modifier,
+        tint = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+    )
 }
 
 private fun kindLabel(kind: BindingKind) = when (kind) {

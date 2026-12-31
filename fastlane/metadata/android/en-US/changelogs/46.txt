@@ -1,0 +1,3 @@
+Run scripts set up in omsCompanion 1.2 with an action PIN. Long-press the scanner's lock button to open the keypad. View results and encrypted attachments under Remote execution. Enable, disable or revoke actions from either device.
+
+Update both apps and recreate older Nostr pairings. Temporary pairings now expire 12 hours after approval, even with ongoing activity. Remote actions stay enrolled separately.

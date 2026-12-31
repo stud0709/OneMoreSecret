@@ -43,3 +43,29 @@ Manifests and output are carried only inside the existing authenticated, executi
 Captured output and the same manifests are persisted in the existing result ledger under its configured public-key protection. Upload/record failures never silently delete a source. Script exit status remains independent of attachment errors. Original source paths and deletion instructions are companion-local and excluded from the result schema. See the [remote execution guide](../docs/remote-execution.md) for stdout declaration syntax, settings, retention, and UI behavior.
 
 RemoteAttachment.java and the synthetic independent Node-generated fixture protocol/test-vectors/remote-attachment-v1.json are identical in the Android and companion repositories.
+
+## Management v1
+
+Management does not change application 14 enrollment. Derive a 32-byte management key using RFC 5869 HKDF-SHA256: IKM is the enrollment PSK, salt is empty (32 zero bytes for extraction), info is UTF-8 `OMS remote management v1` immediately followed by the lowercase action UUID. The single expand block appends byte `01`. Execution PSKs and execution-specific reply keys are never used as management encryption keys.
+
+Management uses Nostr parameterized replaceable application-data **kind 30078**, the existing action `t` tag, and a `d` identifier. Base64 content uses the existing metadata-bound AES-GCM framing with the derived key. Verify the complete Nostr signature, kind, topic, target action and pinned author before accepting state or commands. The management codec explicitly permits timestamps from the last 30 days, and at most 30 seconds in the future; the ordinary execution transport retains its existing 60-second freshness window. Command and state `expiration` tags are set to creation time plus 30 days.
+
+A phone command is signed by the enrolled sender identity, with `d = <topic>:command:<operation UUID>`, and this encrypted JSON:
+
+```json
+{"v":1,"type":"remote_management_command","action_id":"<action UUID>","operation_id":"<UUID v4>","change":"disable","expected_revision":0}
+```
+
+`change` is `enable`, `disable`, or `delete`. The companion serializes changes, checks the expected revision, increments the revision and writes its encrypted management journal durably **before** materializing action files and responding. It also checks this authoritative journal immediately before accepting an execution. Matching duplicate operations return the current outcome without applying another change. Any stale revision is rejected, and deleted actions can never be enabled again. Startup reconciles action files from the journal, including interrupted deletions.
+
+State and command acknowledgments are signed by the enrolled companion identity. A current snapshot uses `d = <topic>:state`; an operation-specific acknowledgment uses `d = <topic>:ack:<operation UUID>`. The body is:
+
+```json
+{"v":1,"type":"remote_management_state","action_id":"<action UUID>","revision":1,"enabled":false,"deleted":false,"operation_id":"<UUID v4 or empty initial value>","status":"applied"}
+```
+
+`status` is `snapshot`, `applied`, `conflict`, or `deleted`. The phone persists revisions, rejects older/contradictory snapshots and resurrection, clears matching acknowledgments, and requires review when a different newer revision supersedes a pending command. It never automatically rebases an operation. Signed pending events survive restart without saving another reusable sender private key. The companion publishes a fresh state every minute until receipt, and daily thereafter; encrypted journal state and tombstones remain local indefinitely.
+
+The phone stores only the derived view key, receiver public key, and routing/state information outside its separately protected credential bundle, inside encrypted app preferences excluded from Android backup. A receipt is `{"v":1,"type":"remote_management_seen","action_id":"<UUID>","revision":1}`, encrypted with the management key and signed with a fresh throwaway Nostr identity, using `d = <topic>:receipt` and a one-hour relay expiration tag. Receipts prove knowledge of the management view key only and cannot enable, disable, delete or execute an action. This allows background state acknowledgment without opening a biometric-protected sender key. A receipt is evidence that at least one copy received the revision, not proof that all phones did.
+
+The independent Node HKDF/AES-GCM vector is `protocol/test-vectors/remote-management-v1.json` in both repositories. Management is independent of temporary pairing TTL and cannot authorize execution.

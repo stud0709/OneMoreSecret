@@ -1,0 +1,11 @@
+{
+  "source": "Independent Node crypto.hkdfSync and aes-256-gcm fixture; synthetic values only",
+  "action": "ba4a6006-b09f-4f2c-9a7a-f626a72fc845",
+  "psk": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+  "key": "18904960eec26af94977eb5e9dca9ce50f5e953f3cb508ce7ab4aa2d276e1f32",
+  "topic": "1111111111111111111111111111111111111111111111111111111111111111",
+  "author": "2222222222222222222222222222222222222222222222222222222222222222",
+  "created_at": 1796634000,
+  "plain": "{\"v\":1,\"type\":\"remote_management_state\",\"action_id\":\"ba4a6006-b09f-4f2c-9a7a-f626a72fc845\",\"revision\":7,\"enabled\":false,\"deleted\":false,\"operation_id\":\"33333333-3333-4333-8333-333333333333\",\"status\":\"snapshot\"}",
+  "encrypted": "JU9NUy1OT1NUUi0BAAECAwQFBgcICQoLfebNbkzmNUxi26Q3+XgornqaO/unF4Mb0690MfOpbBEhtmx3OqKpEKEuBK3U0PJt5ErAFgNOrKR1L86vNKFq8PYplRIHXTA7PfMfznoR8A3s0ClZdWi8ji3YUxqxy4rqdY3GooRRAqA1VShRUbZaaf6dzrJjFQ+rMDNjceq+x855qOOFRwbc7/7XSLY7Bo/zkhnGddPPRfg6c8auroklEZwGFZ/+riBTmdwBp6XherlB0jioIijERx4IW7Qsvy8/aZaktxpf2sXqKbRPStxp69hHgMNHzG/n6/UX8v0SPlTLVA=="
+}

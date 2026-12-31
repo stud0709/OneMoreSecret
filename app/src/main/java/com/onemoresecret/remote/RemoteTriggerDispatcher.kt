@@ -15,7 +15,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /** Owns its sockets independently of MainActivity's temporary pairing. No reusable credentials in prepared messages. */
 object RemoteTriggerDispatcher {
-    data class Prepared(val execution: String, val label: String, val topic: String, val relays: List<String>,
+    class Prepared(val execution: String, val label: String, val topic: String, val relays: List<String>,
                         val receiver: String, val actionId: String, val event: NostrEvent, val replyKey: ByteArray)
     private val client = OkHttpClient()
     private val scheduler = Executors.newSingleThreadScheduledExecutor()
@@ -30,7 +30,7 @@ object RemoteTriggerDispatcher {
 
     fun trigger(activity: FragmentActivity, binding: RemoteBinding, onError: (String) -> Unit = {}, onFinished: () -> Unit = {}) {
         RemoteActionRepository(activity).open(activity, binding, { onError(it); onFinished() }) { credentials ->
-            try { send(prepare(credentials)) } catch (ex: Exception) { onError(ex.message ?: "Cannot prepare remote triggers") }
+            try { send(prepare(RemoteActionRepository(activity).activeCredentials(credentials))) } catch (ex: Exception) { onError(ex.message ?: "Cannot prepare remote triggers") }
             finally { onFinished() }
         }
     }
@@ -66,7 +66,7 @@ object RemoteTriggerDispatcher {
         private fun report(text: String) { if (!silent) status(RemoteExecutionResult(p.execution,p.label,text),generation) }
         fun start() {
             report("sending")
-            retry = scheduler.scheduleAtFixedRate({
+            retry = scheduler.scheduleWithFixedDelay(scheduleAtFixedRate@{
                 if (closed.get()) return@scheduleAtFixedRate
                 if (!accepted.get() && System.currentTimeMillis() / 1000 >= p.event.createdAt + 45) {
                     report("delivery unconfirmed"); close(); return@scheduleAtFixedRate
@@ -76,7 +76,7 @@ object RemoteTriggerDispatcher {
                     else if (!accepted.get()) sockets[url]?.send(eventMessage)
                 }
             }, 0, 3, TimeUnit.SECONDS)
-            // After acceptance we listen for the result; its absence never causes re-execution.
+            // After acceptance, we listen for the result; its absence never causes re-execution.
             deadline = scheduler.schedule({ report("result unconfirmed"); close() }, 4215, TimeUnit.SECONDS)
         }
         private fun connect(url: String) {

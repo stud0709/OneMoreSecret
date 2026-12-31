@@ -1,0 +1,3 @@
+Mit einer Aktions-PIN lassen sich in omsCompanion 1.2 eingerichtete Skripte starten. Das Schlosssymbol im Scanner öffnet bei langem Drücken das PIN-Feld. Ergebnisse und verschlüsselte Anhänge finden Sie unter „Remote execution“. Aktionen lassen sich auf beiden Geräten aktivieren, deaktivieren oder widerrufen.
+
+Aktualisieren Sie beide Apps und koppeln Sie ältere Nostr-Verbindungen neu. Die Kopplung endet nach 12 Stunden. Remote-Aktionen bleiben eingerichtet.
